@@ -1,0 +1,143 @@
+# zotero-pi-skills
+
+Two [Pi](https://github.com/badlogic/pi-mono) skills that connect
+[academic-research-skills (ARS)](https://github.com/Imbad0202/academic-research-skills) output to
+your Zotero library — file verified references, annotate the PDFs, pull the evidence back, and
+export a BibTeX sidecar.
+
+Nothing is installed into ARS and no ARS file is edited, so updating ARS cannot break these skills.
+
+| Skill | What it does |
+| --- | --- |
+| `skills/zotero-refs` | Files a project's verified DOIs into a Zotero collection named after the project. Reuses existing items instead of duplicating them, keeps an append-only `\*.zotero-dois.txt` ledger, handles DOI-less references, and exports a Quarto/BibTeX sidecar. |
+| `skills/zotero-evidence` | Reads a paper's PDF through `zotero-cli`, plans one highlight per claim, gates every write on a dry run, writes tagged annotations, and pulls everything back into an evidence table the writer may cite from. |
+
+## Requirements
+
+- **Zotero 7**, running, with its local API enabled:
+  Settings → Advanced → *Allow other applications on this computer to communicate with Zotero*
+  (default port `23119`).
+- **`zotero-mcp-server` ≥ 0.17** — provides the `zotero-cli` command these skills use. Install with
+  the `pdf` extra so PDF reading works:
+
+  ```bash
+  uv tool install "zotero-mcp-server[pdf]"
+  # or: pipx install "zotero-mcp-server[pdf]"
+  ```
+
+  Verify: `command -v zotero-cli` prints a path. (Do **not** check with `zotero-cli --version`; it
+  exits 2.)
+- `jq` and `python3` (used for the authorization check and JSON shaping).
+- **Pi** with skills support (skills live in `~/.pi/agent/skills/`).
+- *Optional:* Better BibTeX in Zotero for the fastest BibTeX export (the skills fall back to
+  Zotero's own `/api/users/0/.../items?format=bibtex` endpoint).
+
+## Install
+
+```bash
+git clone <this-repo> zotero-pi-skills
+cd zotero-pi-skills
+./install.sh
+```
+
+`install.sh` copies `skills/zotero-refs` and `skills/zotero-evidence` into
+`~/.pi/agent/skills/` and checks that `zotero-cli` is on `PATH`. Manual equivalent:
+
+```bash
+mkdir -p ~/.pi/agent/skills
+cp -r skills/* ~/.pi/agent/skills/
+```
+
+## First-time setup
+
+1. Start Zotero and leave it running.
+2. Grant local write access **once**:
+
+   ```bash
+   zotero-mcp authorize-local
+   ```
+
+   Confirm it took:
+
+   ```bash
+   jq -e '.local_api.key' ~/.config/zotero-mcp/config.json >/dev/null && echo OK
+   ```
+
+   If you keep the key in the environment instead, export `ZOTERO_LOCAL_API_KEY` — both skills accept
+   either.
+3. Confirm the API answers:
+
+   ```bash
+   zotero-cli --json collections search ""
+   ```
+
+## Usage
+
+Both skills trigger only on an explicit request (or one offer at the end of an ARS run). Nothing runs
+silently.
+
+**File references**
+
+> File these references into Zotero.
+> Save these DOIs to my Zotero for this project.
+
+The collection is resolved in this order:
+
+1. a `Target collection: <name>` line in the project's `AGENTS.md`;
+2. otherwise the project directory name — the skill asks before creating a collection from a generic
+   directory name (`Research`, `Documents`, `~`, …), which it will not turn into a collection.
+
+Every filed DOI is appended to `<project>/.zotero-dois.txt`; re-runs skip DOIs already there and
+`--if-exists file` files an existing library item into the collection instead of duplicating it.
+DOI-less references are matched by title search and added with
+`collections manage --item-keys … --add-to …`; if nothing matches, a BibTeX entry supplied by ARS is
+imported.
+
+**Annotate and pull evidence back**
+
+> Annotate the evidence in this paper.
+> Pull the evidence back into an evidence table.
+
+The evidence flow is: `zotero-cli read` for exact quotes → a `zotero-evidence-plan.jsonl` with
+`page`, `text`, `comment`, `tags` → `annotations batch --dry-run` must report `failed: 0` →
+write with `--on-existing skip` (your own highlights are never touched). Comments say what a passage
+establishes; no claim IDs are assigned because claims do not exist yet. Tags always include
+`project:<collection>` and `evidence`.
+
+Pull-back writes `<project>/evidence.md` as `| item | page | quote | statement | source |`, one row
+per annotation, deduplicated by `annotation_key`, plus `evidence.jsonl` for machines. Scope is
+**collection membership**, so your own untagged highlights come along. A row with no comment renders
+`statement: (none)`: the writer may quote it but may not attribute a claim to it. A claim with no
+evidence row is not written.
+
+**Quarto / BibTeX**
+
+> Export the collection's BibTeX for this draft.
+
+Writes `refs-zotero.bib` beside the draft and never creates or modifies an existing `refs.bib`.
+Re-running produces a byte-identical file.
+
+## Rules the skills enforce
+
+- Never edit, fork, or hook ARS.
+- Never run `zotero-cli export` — it is broken upstream (BibTeX export raises
+  `'BibTeX' object has no attribute 'blocks'`; the `bib` format returns APA prose).
+- Never use `edit --collections` for filing — it *replaces* an item's collections.
+- Never overwrite a curated `refs.bib`; the export is a sidecar only.
+- All Zotero writes require `authorize-local` (or `ZOTERO_LOCAL_API_KEY`); on failure the skill
+  reports the setup error and stops rather than claiming partial success.
+- Annotation quotes come only from `zotero-cli read` output, never from OCR or a model's memory.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `zotero-cli: command not found` | `uv tool install "zotero-mcp-server[pdf]"`, then re-open the shell (`~/.local/bin` on `PATH`). |
+| API connection refused | Start Zotero; enable *Allow other applications…* in Settings → Advanced. |
+| Writes refused / 403 | Run `zotero-mcp authorize-local` once with Zotero open. |
+| Dry run reports `failed: 1` | The quote was not found on that page — re-read the page and use the PDF's exact wording; never approximate. |
+| Duplicate items | Filing uses `--if-exists file`; if you filed before via another tool, let title lookup reuse the item. |
+
+## License
+
+MIT — see [LICENSE](LICENSE).

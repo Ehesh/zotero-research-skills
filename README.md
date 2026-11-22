@@ -35,8 +35,8 @@ Nothing is installed into ARS and no ARS file is edited, so updating ARS cannot 
 ## Install
 
 ```bash
-git clone <this-repo> zotero-pi-skills
-cd zotero-pi-skills
+git clone https://github.com/Ehesh/zotero-research-skills
+cd zotero-research-skills
 ./install.sh
 ```
 

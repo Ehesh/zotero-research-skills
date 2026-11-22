@@ -138,6 +138,13 @@ Re-running produces a byte-identical file.
 | Dry run reports `failed: 1` | The quote was not found on that page — re-read the page and use the PDF's exact wording; never approximate. |
 | Duplicate items | Filing uses `--if-exists file`; if you filed before via another tool, let title lookup reuse the item. |
 
+## Disclaimer
+
+This toolkit was developed with AI assistance to fit one person's research workflow. It is
+published as-is: use it at your own discretion. Read the skills before running them — they decide
+what to write and where — and fork, modify, or strip parts freely to match your own setup. No
+warranty is given and no support is promised.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

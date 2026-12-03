@@ -1,24 +1,35 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["pymupdf"]
+# ///
 """Carve a book section out of a book PDF and keep the page numbers honest.
 
 Zotero has no "extract pages" feature: a bookSection item is metadata, and the
 PDF you own is the whole book. The workable arrangement is
 
     book item          -> full book PDF
-    bookSection item   -> pages 61-93 only, with /PageLabels so the reader,
-                          the annotations and the evidence table all say 61-93
-                          instead of 1-33
+    bookSection item   -> pages 186-196 only, with /PageLabels so the reader,
+                          the annotations and the evidence table all say 186-196
+                          instead of 1-11
 
-This script makes that second half. Two modes:
+This script makes that second half.
 
-    # cut a range out of a book and attach it to the section item
-    zotero-slice 6GLWI2GE --source book.pdf --pages 214-224 --printed-start 186 --apply
+    # find the chapter in the book's own table of contents and cut it
+    zotero-slice 6GLWI2GE --source book.pdf --toc "Typometrical" --apply
+
+    # or give the PDF pages yourself
+    zotero-slice 6GLWI2GE --source book.pdf --pages 214-224 --apply
 
     # the section PDF is already attached: just give it page labels
     zotero-slice --relabel QSS3BA2C --printed-start 186 --apply
 
-Without --apply it only reports. Page labels are what Zotero's reader shows
-(`pageLabel ?? pageIndex + 1`), so a labelled cut reads 186, 187, ... 196.
+The printed folio is detected from the running head/foot of the cut pages, so
+--printed-start is rarely needed. Without --apply nothing is written.
+
+Page labels are what Zotero's reader shows (`pageLabel ?? pageIndex + 1`) and
+what zotero-cli records on each annotation, so one label block keeps the whole
+chain in agreement.
 """
 import argparse
 import json
@@ -27,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 
 import pymupdf
 
@@ -41,24 +53,54 @@ def cli(*args, timeout=180):
 
 def set_labels(doc, first_page, printed_start, style="D"):
     """Number pages in reading order from `printed_start` (roman/letter styles available)."""
-    cat = doc.pdf_catalog()
-    doc.xref_set_key(cat, "PageLabels", f"<< /Nums [ {first_page} << /S /{style} /St {printed_start} >> ] >>")
+    doc.pdf_catalog()
+    doc.xref_set_key(doc.pdf_catalog(), "PageLabels",
+                     f"<< /Nums [ {first_page} << /S /{style} /St {printed_start} >> ] >>")
 
 
-def parse_range(s):
-    a, _, b = s.partition("-")
-    return int(a), int(b or a)
-
-
-def report(doc):
+def show_labels(doc):
     labels = doc.get_page_labels()
     if not labels:
         print("  page labels: none")
         return
     for spec in labels:
         print(f"  page labels: start {spec['startpage'] + 1}, style {spec['style']}, "
-              f"first number {spec['firstpagenum']}, e.g. page 1 reads "
-              f"'{doc[spec['startpage']].get_label()}', last reads '{doc[-1].get_label()}'")
+              f"first {spec['firstpagenum']} — page 1 reads '{doc[spec['startpage']].get_label()}', "
+              f"last reads '{doc[-1].get_label()}'")
+
+
+def detect_offset(doc, first, last):
+    """Printed folio minus PDF page, voted across the range's running heads and feet.
+
+    One page alone is unreliable (section numbers sit where folios sit), but the
+    folio repeats on every page of the section, so the mode wins.
+    """
+    votes = Counter()
+    for p in range(first, last + 1):
+        lines = [l.strip() for l in doc[p - 1].get_text().splitlines() if l.strip()]
+        for line in lines[:4] + lines[-3:]:
+            if line.isdigit() and 1 <= int(line) <= 2000:
+                votes[int(line) - p] += 1
+    return votes.most_common(1)[0][0] if votes else None
+
+
+def from_toc(doc, needle):
+    toc = doc.get_toc()
+    hit = next((i for i, (_, title, _) in enumerate(toc) if needle.lower() in title.lower()), None)
+    if hit is None:
+        print(f"ERROR: no table-of-contents entry matches {needle!r}", file=sys.stderr)
+        return None
+    level, title, start = toc[hit]
+    end = None
+    for lvl, _, page in toc[hit + 1:]:
+        if lvl <= level and page > start:
+            end = page - 1
+            break
+    if end is None:
+        print(f"ERROR: {title!r} is the last entry; give the end with --pages", file=sys.stderr)
+        return None
+    print(f"toc: {title!r} (level {level}) -> pdf pages {start}-{end}")
+    return title, start, end
 
 
 def relabel(attachment_key, printed_start, apply):
@@ -73,56 +115,70 @@ def relabel(attachment_key, printed_start, apply):
     print(f"attachment {attachment_key}\n  {path}")
     if not apply:
         with pymupdf.open(path) as doc:
-            report(doc)
+            show_labels(doc)
         print("\nreport only: pass --apply to write the labels")
         return 0
-    tmp = path + ".tmp"
     with pymupdf.open(path) as doc:
         set_labels(doc, 0, printed_start)
-        doc.save(tmp, garbage=3, deflate=True)
-    shutil.move(tmp, path)
+        doc.save(path + ".tmp", garbage=3, deflate=True)
+    shutil.move(path + ".tmp", path)
     with pymupdf.open(path) as doc:
-        report(doc)
-    print("\nlabels written — reopen the PDF in Zotero to pick them up")
+        show_labels(doc)
+    print("\nlabels written — annotations made before this keep their old label; re-write them")
     return 0
 
 
-def slice_out(item_key, source, pages, printed_start, name, apply):
-    first, last = parse_range(pages)
-    printed_end = printed_start + (last - first)
+def slice_out(item_key, source, pages, toc, printed_start, name, apply):
     with pymupdf.open(source) as src:
+        print(f"source {source}\n  {src.page_count} pages")
+        if toc:
+            found = from_toc(src, toc)
+            if not found:
+                return 1
+            title, first, last = found
+        else:
+            a, _, b = pages.partition("-")
+            first, last = int(a), int(b or a)
         if first < 1 or last > src.page_count:
             print(f"ERROR: pages {first}-{last} outside 1-{src.page_count}", file=sys.stderr)
             return 1
-        print(f"source {source}\n  {src.page_count} pages, cutting {first}-{last}")
+        offset = detect_offset(src, first, last)
+        if offset is None and printed_start is None:
+            print("ERROR: no folio found on those pages; pass --printed-start", file=sys.stderr)
+            return 1
+        start_print = printed_start if printed_start is not None else first + offset
+        if offset is not None and printed_start is not None and printed_start != first + offset:
+            print(f"  note: pages say {first + offset}, you said {printed_start}; using yours")
+        end_print = start_print + (last - first)
+        print(f"cutting pdf {first}-{last} = printed {start_print}-{end_print}")
         out = pymupdf.open()
         out.insert_pdf(src, from_page=first - 1, to_page=last - 1)
-    set_labels(out, 0, printed_start)
 
-    label = name or f"{os.path.splitext(os.path.basename(source))[0]}"
-    dest = os.path.join(tempfile.mkdtemp(prefix="slice-"), f"{label}-pp{printed_start}-{printed_end}.pdf")
+    set_labels(out, 0, start_print)
+    stem = name or (title if toc else os.path.splitext(os.path.basename(source))[0])
+    stem = "".join(c for c in stem if c.isalnum() or c in " -_.,").strip()[:90]
+    dest = os.path.join(tempfile.mkdtemp(prefix="slice-"), f"{stem}-pp{start_print}-{end_print}.pdf")
     out.save(dest, garbage=3, deflate=True)
     out.close()
     print(f"wrote {dest} ({os.path.getsize(dest) / 1024:.0f} KB)")
     with pymupdf.open(dest) as doc:
-        print(f"  pages: {doc.page_count}, first reads '{doc[0].get_label()}', last '{doc[-1].get_label()}'")
-        sample = doc[0].get_text().strip().splitlines()[:2]
-        for line in sample:
+        print(f"  {doc.page_count} pages, page 1 reads '{doc[0].get_label()}', last '{doc[-1].get_label()}'")
+        for line in doc[0].get_text().strip().splitlines()[:2]:
             print(f"  | {line[:90]}")
 
     if not apply:
-        print(f"\nreport only: would attach to {item_key} and set pages {printed_start}-{printed_end}")
+        print(f"\nreport only: would attach to {item_key} and set pages {start_print}-{end_print}")
         return 0
 
     res = cli("attach", item_key, "--file", dest)
     if not res.get("ok"):
         print(f"ERROR: attach failed: {res.get('error', {}).get('message')}", file=sys.stderr)
         return 1
-    att = res.get("data", {}).get("attachment_key") or res.get("data", {}).get("key") or "?"
-    print(f"attached as {att}")
-
-    res = cli("edit", item_key, "--pages", f"{printed_start}-{printed_end}")
-    print("pages field set" if res.get("ok") else f"ERROR: edit failed: {res.get('error', {}).get('message')}")
+    data = res.get("data", {})
+    print(f"attached as {data.get('attachment_key') or data.get('key') or '?'}")
+    res = cli("edit", item_key, "--pages", f"{start_print}-{end_print}")
+    print("pages field set" if res.get("ok")
+          else f"ERROR: edit failed: {res.get('error', {}).get('message')}")
     return 0
 
 
@@ -130,18 +186,21 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("item_key", nargs="?", help="bookSection item key (cut mode)")
     ap.add_argument("--source", help="the book PDF on disk")
+    ap.add_argument("--toc", help="table-of-contents entry to cut (substring match)")
     ap.add_argument("--pages", help="PDF pages to cut, 1-based, e.g. 214-224")
-    ap.add_argument("--printed-start", type=int, required=True, help="printed page number of the first cut page")
+    ap.add_argument("--printed-start", type=int, help="printed folio of the first page (detected by default)")
     ap.add_argument("--relabel", metavar="ATTACHMENT_KEY", help="label an already-attached section PDF in place")
     ap.add_argument("--name", help="attachment filename stem")
     ap.add_argument("--apply", action="store_true", help="write (default: report only)")
     a = ap.parse_args()
 
     if a.relabel:
+        if a.printed_start is None:
+            ap.error("--relabel needs --printed-start")
         return relabel(a.relabel, a.printed_start, a.apply)
-    if not (a.item_key and a.source and a.pages):
-        ap.error("cut mode needs ITEM_KEY --source --pages; or use --relabel")
-    return slice_out(a.item_key, a.source, a.pages, a.printed_start, a.name, a.apply)
+    if not (a.item_key and a.source and (a.toc or a.pages)):
+        ap.error("cut mode needs ITEM_KEY --source and --toc or --pages; or use --relabel")
+    return slice_out(a.item_key, a.source, a.pages, a.toc, a.printed_start, a.name, a.apply)
 
 
 if __name__ == "__main__":

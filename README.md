@@ -76,9 +76,14 @@ printed folios, so the reader, the annotations and the evidence table all say 18
 page 3 is:
 
 ```bash
-zotero-slice 6GLWI2GE --source book.pdf --pages 214-224 --printed-start 186 --apply
+zotero-slice 6GLWI2GE --source book.pdf --toc "Typometrical" --apply
+zotero-slice 6GLWI2GE --source book.pdf --pages 214-224 --apply
 zotero-slice --relabel QSS3BA2C --printed-start 186 --apply   # label an attached cut in place
 ```
+
+`--toc` reads the book's own table of contents, finds the chapter, and cuts to the next entry at the
+same level; the printed folio is detected from the pages' running head or foot, so neither the page
+range nor the offset has to be worked out by hand.
 
 Zotero has no page-extraction feature and does not need one: the book item keeps the full volume, the
 bookSection item keeps the range, and the `pages` field makes the citation correct.

@@ -119,9 +119,13 @@ Zotero has no "extract pages" feature, and it does not need one — but the arra
 `scripts/zotero-slice` does the second and third steps:
 
 ```bash
-zotero-slice 6GLWI2GE --source book.pdf --pages 214-224 --printed-start 186 --apply
+zotero-slice 6GLWI2GE --source book.pdf --toc "Typometrical" --apply
 zotero-slice --relabel QSS3BA2C --printed-start 186 --apply   # already attached
 ```
+
+`--toc` finds the chapter in the book's own outline and cuts to the next entry at the same level; the
+printed folio comes from the pages' running head, so there is nothing to work out by hand. The script
+runs under `uv` and provisions `pymupdf` itself.
 
 Without labels every downstream number lies: the reader says page 3, the annotation says page 3, the
 evidence table says page 3, and the citation needs 188. Zotero's reader prefers the PDF's label

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""List items in a Zotero collection that have no PDF, and try to fetch one.
+
+Tier 0 of the paywall pipeline: no browser. Resolves a title to DOI + open-access
+PDF via OpenAlex, downloads it, checks it is a PDF, and attaches it to the item.
+
+    zotero-fetch-oa <COLLECTION_KEY>          # report only
+    zotero-fetch-oa <COLLECTION_KEY> --apply  # download and attach
+
+How it reads the collection:
+
+  ONLINE   has a URL and no DOI — a web resource (WALS, a data repository, a
+           standard). It is complete as it stands: no PDF is expected and it is
+           never chased. A URL ending in .pdf is not treated this way.
+  GAP      everything else with no PDF child — a real paywall, or a work whose
+           title OpenAlex cannot match confidently.
+
+Only GAP items are counted as missing. What is left over needs the browser step.
+"""
+import argparse
+import difflib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+
+UA = {"User-Agent": "zotero-fetch-oa/1.0 (mailto:local@localhost)"}
+
+
+def cli(*args, timeout=60):
+    p = subprocess.run(["zotero-cli", "--json", *args], capture_output=True, text=True, timeout=timeout)
+    return json.loads(p.stdout) if p.stdout.strip() else {}
+
+
+def get(url, timeout=45):
+    req = urllib.request.Request(url, headers=UA)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def missing(collection):
+    items = cli("get", "collection-items", collection).get("data", {}).get("items", [])
+    out = []
+    for it in items:
+        ch = cli("get", "children", it["key"]).get("data", {}).get("items", [])
+        if any(c.get("contentType") == "application/pdf" for c in ch):
+            continue
+        out.append(it)
+    return out
+
+
+def openalex(title):
+    q = urllib.parse.quote(title)
+    d = json.load(get(f"https://api.openalex.org/works?search={q}&per-page=3&mailto=local@localhost"))
+    for w in d.get("results", []):
+        sim = difflib.SequenceMatcher(None, title.lower(), (w.get("title") or "").lower()).ratio()
+        if sim >= 0.80:
+            return w, sim
+    return None, 0.0
+
+
+def is_pdf(path):
+    with open(path, "rb") as f:
+        return f.read(5) == b"%PDF-"
+
+
+def kind(it):
+    """'online' for a complete web resource, 'gap' for something that wants a PDF."""
+    url = (it.get("url") or "").strip()
+    if url and not url.lower().split("?")[0].endswith(".pdf") and not it.get("DOI"):
+        return "online"
+    return "gap"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("collection")
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--min-similarity", type=float, default=0.80)
+    a = ap.parse_args()
+
+    todo = missing(a.collection)
+    online = [it for it in todo if kind(it) == "online"]
+    todo = [it for it in todo if kind(it) == "gap"]
+    if not todo and not online:
+        print("every item has a PDF")
+        return 0
+
+    fixed, stuck = [], []
+    tmp = tempfile.mkdtemp(prefix="oa-")
+    for it in todo:
+        key, title = it["key"], it.get("title") or ""
+        try:
+            work, sim = openalex(title)
+        except Exception as e:
+            stuck.append((key, title, f"OpenAlex error: {e}"))
+            continue
+        if not work or sim < a.min_similarity:
+            stuck.append((key, title, "no confident OpenAlex match"))
+            continue
+        loc = work.get("best_oa_location") or {}
+        pdf = loc.get("pdf_url")
+        if not pdf:
+            stuck.append((key, title, f"no OA PDF (DOI {work.get('doi') or '-'})"))
+            continue
+        dest = os.path.join(tmp, f"{key}.pdf")
+        try:
+            with get(pdf) as r, open(dest, "wb") as f:
+                f.write(r.read())
+            if not is_pdf(dest):
+                stuck.append((key, title, f"not a PDF: {pdf}"))
+                continue
+        except Exception as e:
+            stuck.append((key, title, f"download failed: {e}"))
+            continue
+        if not a.apply:
+            fixed.append((key, title, pdf))
+            continue
+        res = cli("attach", key, "--file", dest)
+        if res.get("ok"):
+            fixed.append((key, title, pdf))
+        else:
+            stuck.append((key, title, f"attach failed: {res.get('error', {}).get('message', '')}"))
+
+    print(f"\n{'WOULD ATTACH' if not a.apply else 'ATTACHED'}: {len(fixed)}")
+    for k, t, p in fixed:
+        print(f"  {k}  {t[:55]}\n        {p}")
+    if online:
+        print(f"\nONLINE, no PDF expected: {len(online)}")
+        for it in online:
+            print(f"  {it['key']}  {(it.get('title') or '')[:55]}\n        {it.get('url')}")
+    print(f"\nSTILL NEEDS A HUMAN: {len(stuck)}")
+    for k, t, why in stuck:
+        print(f"  {k}  {t[:55]}\n        {why}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

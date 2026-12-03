@@ -23,6 +23,17 @@ silently during a writing task; evidence for a draft is requested, not assumed.
    a version).
 2. `zotero-cli --json collections search ""` — Zotero must be running (local API on
    `127.0.0.1:23119`). If it fails, ask the user to open Zotero and stop.
+
+   This command reads the local database directly, so it can succeed while Zotero is closed and
+   every write is doomed. Probe the API itself:
+
+   ```bash
+   curl -sf -o /dev/null http://127.0.0.1:23119/connector/ping || echo "ZOTERO NOT RUNNING"
+   ```
+
+   If it fails, open Zotero (`flatpak run org.zotero.Zotero` on this machine), wait for the ping to
+   return 200, and only then continue. Reads (`read`, `synthesize`, `annotations list`) work without
+   Zotero; writes do not, and they fail with `No attachment found with key: … (Connection refused)`.
 3. Project marker test, same rule as `zotero-refs`:
 
    ```bash
@@ -110,6 +121,10 @@ which point loses its evidence. Never approximate a quote to make the dry run pa
 
 `--render DIR` draws the plan on page PNGs when a highlight's position matters (figures, tables,
 dense two-column pages).
+
+A passing dry run does **not** prove the write will succeed: it matches text against the file, so it
+stays green while Zotero is closed. Re-probe the API ping above immediately before writing, and treat
+`Connection refused` in a write result as "Zotero is not running", not as a bad quote.
 
 ## Report
 

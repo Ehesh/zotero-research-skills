@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
 # dependencies = ["pymupdf"]
@@ -34,13 +34,17 @@ chain in agreement.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from collections import Counter
 
-import pymupdf
+try:                                    # prefer whatever python is already here
+    import pymupdf
+except ImportError:                     # provision it only where it is missing
+    os.execvp("uv", ["uv", "run", "--with", "pymupdf", __file__, *sys.argv[1:]])
 
 
 def cli(*args, timeout=180):
@@ -72,16 +76,33 @@ def show_labels(doc):
 def detect_offset(doc, first, last):
     """Printed folio minus PDF page, voted across the range's running heads and feet.
 
-    One page alone is unreliable (section numbers sit where folios sit), but the
-    folio repeats on every page of the section, so the mode wins.
+    Front matter is absorbed automatically: a folio of 28 on pdf page 40 gives
+    offset -12, so nothing needs to know how many unnumbered pages come first.
+
+    One page alone is unreliable (section numbers sit where folios sit), so the
+    mode wins and a thin or contested vote is refused rather than guessed.
+    Returns (offset, agreeing_pages, pages_scanned, runner_up).
     """
     votes = Counter()
+    scanned = last - first + 1
     for p in range(first, last + 1):
         lines = [l.strip() for l in doc[p - 1].get_text().splitlines() if l.strip()]
-        for line in lines[:4] + lines[-3:]:
+        idx = set(range(min(4, len(lines)))) | set(range(max(0, len(lines) - 3), len(lines)))
+        for i in sorted(idx):
+            line = lines[i]
             if line.isdigit() and 1 <= int(line) <= 2000:
                 votes[int(line) - p] += 1
-    return votes.most_common(1)[0][0] if votes else None
+    if not votes:
+        return None, 0, scanned, None
+    (offset, count), rest = votes.most_common(1)[0], votes.most_common(2)[1:]
+    runner_up = rest[0][1] if rest else 0
+    return offset, count, scanned, runner_up
+
+
+def printed_range_on_page(doc, page_no):
+    """Springer-style 'pp. 186-196' line, which is authoritative when present."""
+    m = re.search(r"\bpp?\.?\s*(\d{1,4})\s*[–—-]\s*(\d{1,4})\b", doc[page_no - 1].get_text())
+    return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 def from_toc(doc, needle):
@@ -142,18 +163,35 @@ def slice_out(item_key, source, pages, toc, printed_start, name, apply):
         if first < 1 or last > src.page_count:
             print(f"ERROR: pages {first}-{last} outside 1-{src.page_count}", file=sys.stderr)
             return 1
-        offset = detect_offset(src, first, last)
-        if offset is None and printed_start is None:
-            print("ERROR: no folio found on those pages; pass --printed-start", file=sys.stderr)
-            return 1
-        start_print = printed_start if printed_start is not None else first + offset
-        if offset is not None and printed_start is not None and printed_start != first + offset:
-            print(f"  note: pages say {first + offset}, you said {printed_start}; using yours")
-        end_print = start_print + (last - first)
-        print(f"cutting pdf {first}-{last} = printed {start_print}-{end_print}")
+        offset, agree, scanned, runner_up = detect_offset(src, first, last)
+        printed_line = printed_range_on_page(src, first)
+        if printed_line:
+            print(f"  printed as pp. {printed_line[0]}-{printed_line[1]} on the first page")
+
+        if printed_start is None:
+            if offset is None:
+                print("ERROR: no folio found on those pages; pass --printed-start", file=sys.stderr)
+                return 1
+            if agree < 2 or agree * 2 <= scanned:
+                hint = f" (a rival reading of {runner_up} pages disagrees)" if runner_up else ""
+                print(f"ERROR: folio reading is unsure — {agree} of {scanned} pages agree{hint}; "
+                      f"pass --printed-start", file=sys.stderr)
+                return 1
+            if runner_up and runner_up >= max(2, agree // 2):
+                print(f"WARNING: {runner_up} pages imply a different offset; "
+                      f"using the majority ({agree}/{scanned}). Check the output.")
+            printed_start = first + offset
+            print(f"  folio {printed_start} on pdf {first} (offset {offset}, {agree}/{scanned} pages agree)")
+            if printed_line and printed_line[0] != printed_start:
+                print(f"WARNING: the 'pp.' line says {printed_line[0]}, the folios say {printed_start}. "
+                      f"Pass --printed-start if the folios are right.")
+        elif offset is not None and printed_start != first + offset:
+            print(f"  note: folios say {first + offset}, you said {printed_start}; using yours")
         out = pymupdf.open()
         out.insert_pdf(src, from_page=first - 1, to_page=last - 1)
 
+    start_print, end_print = printed_start, printed_start + (last - first)
+    print(f"cutting pdf {first}-{last} = printed {start_print}-{end_print}")
     set_labels(out, 0, start_print)
     stem = name or (title if toc else os.path.splitext(os.path.basename(source))[0])
     stem = "".join(c for c in stem if c.isalnum() or c in " -_.,").strip()[:90]

@@ -124,8 +124,11 @@ zotero-slice --relabel QSS3BA2C --printed-start 186 --apply   # already attached
 ```
 
 `--toc` finds the chapter in the book's own outline and cuts to the next entry at the same level; the
-printed folio comes from the pages' running head, so there is nothing to work out by hand. The script
-runs under `uv` and provisions `pymupdf` itself.
+printed folio comes from the pages' running head and agrees across the whole range, so there is
+nothing to work out by hand. Front matter before the numbering starts is absorbed automatically, and
+when the vote is thin or contested the script refuses and asks for `--printed-start` instead of
+guessing. It runs under whichever python is present and only provisions `pymupdf` through `uv` when
+the import fails, so a machine that already has `pymupdf` gets no second copy.
 
 Without labels every downstream number lies: the reader says page 3, the annotation says page 3, the
 evidence table says page 3, and the citation needs 188. Zotero's reader prefers the PDF's label

@@ -82,8 +82,10 @@ zotero-slice --relabel QSS3BA2C --printed-start 186 --apply   # label an attache
 ```
 
 `--toc` reads the book's own table of contents, finds the chapter, and cuts to the next entry at the
-same level; the printed folio is detected from the pages' running head or foot, so neither the page
-range nor the offset has to be worked out by hand.
+same level; the printed folio is detected from the pages' running head or foot and must agree across
+the range, so neither the page range nor the offset has to be worked out by hand. Front matter before
+numbering starts is absorbed; a thin or contested vote is refused, not guessed. The script uses the
+`pymupdf` you already have and only provisions one through `uv` when the import fails.
 
 Zotero has no page-extraction feature and does not need one: the book item keeps the full volume, the
 bookSection item keeps the range, and the `pages` field makes the citation correct.

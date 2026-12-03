@@ -56,19 +56,32 @@ OpenCode and Claude Code read skills from their own directories; point the insta
 PI_SKILLS_DIR=~/.config/opencode/skills ./install.sh
 ```
 
-### Optional: `zotero-fetch-oa`
+### Optional: `zotero-fetch-oa` and `zotero-slice`
+
+Two helper scripts, installed to `~/.local/bin` by `install.sh`.
 
 `scripts/zotero-fetch-oa` reports which items in a collection still have no PDF and, with `--apply`,
 resolves each title through OpenAlex and attaches an open-access copy when one exists:
 
 ```bash
-cp scripts/zotero-fetch-oa ~/.local/bin/     # or anywhere on PATH
 zotero-fetch-oa KH7WAPZB                     # report only
 zotero-fetch-oa KH7WAPZB --apply             # download and attach
 ```
 
 Items with a URL and no DOI are reported as `ONLINE, no PDF expected` — a reference work like WALS is
 complete without one. Only what is left under `STILL NEEDS A HUMAN` is a real paywall.
+
+`scripts/zotero-slice` cuts a book section out of a full book PDF and labels the pages with the
+printed folios, so the reader, the annotations and the evidence table all say 188 where the file's
+page 3 is:
+
+```bash
+zotero-slice 6GLWI2GE --source book.pdf --pages 214-224 --printed-start 186 --apply
+zotero-slice --relabel QSS3BA2C --printed-start 186 --apply   # label an attached cut in place
+```
+
+Zotero has no page-extraction feature and does not need one: the book item keeps the full volume, the
+bookSection item keeps the range, and the `pages` field makes the citation correct.
 
 ## First-time setup
 

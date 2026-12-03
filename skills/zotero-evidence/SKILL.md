@@ -188,6 +188,11 @@ for h in seen.values():
 only: the same annotation reads `zotero` through `synthesize` and `better_bibtex` through
 `annotations list`, so never filter or branch on it.
 
+`page` is the PDF's page **label** when it has one, otherwise the page number. A PDF cut out of a
+book must carry `/PageLabels` or the page column will say 3 where the source says 188 — fix it with
+`zotero-slice --relabel <attachment> --printed-start <folio>` and re-write the annotations, because
+existing ones keep the label they were created with.
+
 Writer rule: a draft may cite only rows in `evidence.md`. A claim with no row is deleted, or the
 paper is annotated first. A row with `statement: (none)` may be quoted but carries no claim. This
 section writes nothing to Zotero.

@@ -19,10 +19,13 @@ for skill in zotero-refs zotero-evidence zotero-pipeline; do
   echo "installed $dest/$skill"
 done
 
-if [ -f "$here/scripts/zotero-fetch-oa" ]; then
+if [ -d "$here/scripts" ]; then
   mkdir -p "$bin"
-  install -m 755 "$here/scripts/zotero-fetch-oa" "$bin/zotero-fetch-oa"
-  echo "installed $bin/zotero-fetch-oa"
+  for script in "$here"/scripts/*; do
+    [ -f "$script" ] || continue
+    install -m 755 "$script" "$bin/$(basename "$script")"
+    echo "installed $bin/$(basename "$script")"
+  done
 fi
 
 echo

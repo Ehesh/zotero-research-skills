@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Carve a book section out of a book PDF and keep the page numbers honest.
+
+Zotero has no "extract pages" feature: a bookSection item is metadata, and the
+PDF you own is the whole book. The workable arrangement is
+
+    book item          -> full book PDF
+    bookSection item   -> pages 61-93 only, with /PageLabels so the reader,
+                          the annotations and the evidence table all say 61-93
+                          instead of 1-33
+
+This script makes that second half. Two modes:
+
+    # cut a range out of a book and attach it to the section item
+    zotero-slice 6GLWI2GE --source book.pdf --pages 214-224 --printed-start 186 --apply
+
+    # the section PDF is already attached: just give it page labels
+    zotero-slice --relabel QSS3BA2C --printed-start 186 --apply
+
+Without --apply it only reports. Page labels are what Zotero's reader shows
+(`pageLabel ?? pageIndex + 1`), so a labelled cut reads 186, 187, ... 196.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import pymupdf
+
+
+def cli(*args, timeout=180):
+    p = subprocess.run(["zotero-cli", "--json", *args], capture_output=True, text=True, timeout=timeout)
+    try:
+        return json.loads(p.stdout) if p.stdout.strip() else {}
+    except json.JSONDecodeError:
+        return {"ok": False, "error": {"message": p.stdout.strip() or p.stderr.strip()}}
+
+
+def set_labels(doc, first_page, printed_start, style="D"):
+    """Number pages in reading order from `printed_start` (roman/letter styles available)."""
+    cat = doc.pdf_catalog()
+    doc.xref_set_key(cat, "PageLabels", f"<< /Nums [ {first_page} << /S /{style} /St {printed_start} >> ] >>")
+
+
+def parse_range(s):
+    a, _, b = s.partition("-")
+    return int(a), int(b or a)
+
+
+def report(doc):
+    labels = doc.get_page_labels()
+    if not labels:
+        print("  page labels: none")
+        return
+    for spec in labels:
+        print(f"  page labels: start {spec['startpage'] + 1}, style {spec['style']}, "
+              f"first number {spec['firstpagenum']}, e.g. page 1 reads "
+              f"'{doc[spec['startpage']].get_label()}', last reads '{doc[-1].get_label()}'")
+
+
+def relabel(attachment_key, printed_start, apply):
+    info = cli("path", attachment_key).get("data", {})
+    path = None
+    for line in (info.get("text") or "").splitlines():
+        if line.startswith("- Local path:"):
+            path = line.split("`")[1]
+    if not path or not os.path.exists(path):
+        print(f"ERROR: no local file for attachment {attachment_key}", file=sys.stderr)
+        return 1
+    print(f"attachment {attachment_key}\n  {path}")
+    if not apply:
+        with pymupdf.open(path) as doc:
+            report(doc)
+        print("\nreport only: pass --apply to write the labels")
+        return 0
+    tmp = path + ".tmp"
+    with pymupdf.open(path) as doc:
+        set_labels(doc, 0, printed_start)
+        doc.save(tmp, garbage=3, deflate=True)
+    shutil.move(tmp, path)
+    with pymupdf.open(path) as doc:
+        report(doc)
+    print("\nlabels written — reopen the PDF in Zotero to pick them up")
+    return 0
+
+
+def slice_out(item_key, source, pages, printed_start, name, apply):
+    first, last = parse_range(pages)
+    printed_end = printed_start + (last - first)
+    with pymupdf.open(source) as src:
+        if first < 1 or last > src.page_count:
+            print(f"ERROR: pages {first}-{last} outside 1-{src.page_count}", file=sys.stderr)
+            return 1
+        print(f"source {source}\n  {src.page_count} pages, cutting {first}-{last}")
+        out = pymupdf.open()
+        out.insert_pdf(src, from_page=first - 1, to_page=last - 1)
+    set_labels(out, 0, printed_start)
+
+    label = name or f"{os.path.splitext(os.path.basename(source))[0]}"
+    dest = os.path.join(tempfile.mkdtemp(prefix="slice-"), f"{label}-pp{printed_start}-{printed_end}.pdf")
+    out.save(dest, garbage=3, deflate=True)
+    out.close()
+    print(f"wrote {dest} ({os.path.getsize(dest) / 1024:.0f} KB)")
+    with pymupdf.open(dest) as doc:
+        print(f"  pages: {doc.page_count}, first reads '{doc[0].get_label()}', last '{doc[-1].get_label()}'")
+        sample = doc[0].get_text().strip().splitlines()[:2]
+        for line in sample:
+            print(f"  | {line[:90]}")
+
+    if not apply:
+        print(f"\nreport only: would attach to {item_key} and set pages {printed_start}-{printed_end}")
+        return 0
+
+    res = cli("attach", item_key, "--file", dest)
+    if not res.get("ok"):
+        print(f"ERROR: attach failed: {res.get('error', {}).get('message')}", file=sys.stderr)
+        return 1
+    att = res.get("data", {}).get("attachment_key") or res.get("data", {}).get("key") or "?"
+    print(f"attached as {att}")
+
+    res = cli("edit", item_key, "--pages", f"{printed_start}-{printed_end}")
+    print("pages field set" if res.get("ok") else f"ERROR: edit failed: {res.get('error', {}).get('message')}")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("item_key", nargs="?", help="bookSection item key (cut mode)")
+    ap.add_argument("--source", help="the book PDF on disk")
+    ap.add_argument("--pages", help="PDF pages to cut, 1-based, e.g. 214-224")
+    ap.add_argument("--printed-start", type=int, required=True, help="printed page number of the first cut page")
+    ap.add_argument("--relabel", metavar="ATTACHMENT_KEY", help="label an already-attached section PDF in place")
+    ap.add_argument("--name", help="attachment filename stem")
+    ap.add_argument("--apply", action="store_true", help="write (default: report only)")
+    a = ap.parse_args()
+
+    if a.relabel:
+        return relabel(a.relabel, a.printed_start, a.apply)
+    if not (a.item_key and a.source and a.pages):
+        ap.error("cut mode needs ITEM_KEY --source --pages; or use --relabel")
+    return slice_out(a.item_key, a.source, a.pages, a.printed_start, a.name, a.apply)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

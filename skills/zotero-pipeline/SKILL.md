@@ -100,10 +100,33 @@ Rules that keep this honest:
 - **No PDF → skip and report** `no-pdf`. Do not search the web for one; that is a separate decision.
 - **Books are big.** For a work over ~50 pages, use `--find "<term>"` to locate candidate pages, read
   a window around each hit, and never read the whole file into context.
+- **Book sections.** If the section item's attachment is the whole book, slice it first — see below —
+  otherwise every page number you record is off by the front matter.
 - **A passing dry run is not a passing write.** Re-probe the API immediately before writing
   (`curl -sf http://127.0.0.1:23119/connector/ping`); `Connection refused` means Zotero is closed.
 - **Fewer, sharper marks.** Three passages that carry the claim beat twelve that circle it. An
   honest `no-relevant-passage` is a real result.
+
+## Book sections
+
+Zotero has no "extract pages" feature, and it does not need one — but the arrangement matters:
+
+- the **book** item holds the full book PDF;
+- the **bookSection** item holds only the printed range, with `/PageLabels` set so page 1 of the file
+  reads as the printed folio (186, not 1);
+- the section's `pages` field carries the printed range, which is what citations use.
+
+`scripts/zotero-slice` does the second and third steps:
+
+```bash
+zotero-slice 6GLWI2GE --source book.pdf --pages 214-224 --printed-start 186 --apply
+zotero-slice --relabel QSS3BA2C --printed-start 186 --apply   # already attached
+```
+
+Without labels every downstream number lies: the reader says page 3, the annotation says page 3, the
+evidence table says page 3, and the citation needs 188. Zotero's reader prefers the PDF's label
+(`pageLabel ?? pageIndex + 1`), and `zotero-cli` reads the same labels, so one object fixes all
+three. If a section PDF has no labels and you cannot re-cut it, `--relabel` labels it in place.
 
 ## Stage 4 — pull back
 
